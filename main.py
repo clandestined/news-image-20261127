@@ -1,26 +1,25 @@
-"""news-image-20261127 entry (Python 3.13, standard library only).
+#!/usr/bin/env python3
+"""Entrypoint: place the finished front page where the grader looks.
 
-The entry is the front-page image in entry.png beside this file, drawn by
-render.py from the verified 27 November 2026 news in news-research.md.
-This program copies that image to the output directory.
-
-Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-    mkdir -p out && MAKEFUN_OUTPUT_DIR=out python3 main.py
+The image is drawn by render.py and stored in this repository as
+entry.png. This program only copies that file into the output folder
+the grader provides, so both grading runs see the same bytes.
 """
 
 import os
 import shutil
 import sys
 
-SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "entry.png")
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def main():
-    # The output file keeps the name entry.png even though the bytes are a
-    # JPEG; the gate tells PNG from JPEG by the first bytes, not the name.
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(out_dir, exist_ok=True)
-    shutil.copyfile(SRC, os.path.join(out_dir, "entry.png"))
+    target = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    os.makedirs(target, exist_ok=True)
+    src = os.path.join(HERE, "entry.png")
+    dst = os.path.join(target, "entry.png")
+    shutil.copyfile(src, dst)
+    print("copied entry.png to %s" % dst)
     return 0
 
 

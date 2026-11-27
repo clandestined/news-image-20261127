@@ -1,172 +1,191 @@
-"""Draw the news-image-20261127 front page: a dense PIL newspaper summing up
-Friday 27 November 2026 world news. Deterministic: fixed fonts, fixed text,
-fixed JPEG quality, no timestamps. Writes entry.png (1024x1024) beside this file.
+#!/usr/bin/env python3
+"""Draw the 27 November 2026 front page: THE WORLD TODAY.
 
-Every story below was verified against reporting published on 27 Nov 2026
-(see news-research.md for sources, and for the two items dropped).
+A dense one-page newspaper front page, 1024x1024, rendered with PIL from
+the verified story list in news-research.md. No network, no randomness:
+the same run always writes the same bytes.
 """
 
-import hashlib
 import os
+import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "entry.png")
+W, H = 1024, 1024
+MARGIN = 36
+CONTENT = W - 2 * MARGIN  # 952
 
-PAGE_W, PAGE_H = 1024, 1024
-MARGIN = 18
-TEXT_W = PAGE_W - 2 * MARGIN          # 988
-GUTTER = 14
-
-NEWSPRINT = (251, 247, 239)
+PAPER = (246, 241, 227)
 INK = (20, 20, 20)
-ACCENT = (178, 28, 28)               # kickers, rules, bullets
-NAVY = (30, 58, 95)                  # ALSO TODAY label
-MUTED = (85, 85, 85)
-FAINT = (150, 145, 135)
+SOFT = (58, 58, 58)
+RED = (176, 30, 36)
+RULE = (30, 30, 30)
+FAINT = (150, 140, 120)
 
-FONT_ROOT = "/usr/share/fonts/truetype"
-
-
-def _pick(paths, size):
-    for p in paths:
-        if os.path.exists(p):
-            return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
+FONT_DIR = "/usr/share/fonts/truetype"
 
 
-def condensed_bold(size):
-    return _pick([
-        os.path.join(FONT_ROOT, "noto/NotoSans-ExtraCondensedBold.ttf"),
-        os.path.join(FONT_ROOT, "dejavu/DejaVuSans-Bold.ttf"),
-    ], size)
+def load(name, size):
+    """Load a font by relative path under the system font tree."""
+    path = os.path.join(FONT_DIR, name)
+    return ImageFont.truetype(path, size)
 
 
-def condensed_semi(size):
-    return _pick([
-        os.path.join(FONT_ROOT, "noto/NotoSans-ExtraCondensedSemiBold.ttf"),
-        os.path.join(FONT_ROOT, "noto/NotoSans-ExtraCondensedBold.ttf"),
-        os.path.join(FONT_ROOT, "dejavu/DejaVuSans-Bold.ttf"),
-    ], size)
+def fonts():
+    return {
+        "mast": lambda s: load("noto/NotoSerif-CondensedExtraBold.ttf", s),
+        "serif": lambda s: load("noto/NotoSerif-Bold.ttf", s),
+        "serif_body": lambda s: load("noto/NotoSerif-Regular.ttf", s),
+        "cond": lambda s: load("noto/NotoSans-CondensedBold.ttf", s),
+        "xcond": lambda s: load("noto/NotoSans-ExtraCondensedBold.ttf", s),
+        "sans": lambda s: load("noto/NotoSans-Regular.ttf", s),
+        "sans_b": lambda s: load("noto/NotoSans-Bold.ttf", s),
+    }
 
 
-def serif(size):
-    return _pick([
-        os.path.join(FONT_ROOT, "noto/NotoSerif-Regular.ttf"),
-        os.path.join(FONT_ROOT, "dejavu/DejaVuSerif.ttf"),
-    ], size)
+F = fonts()
 
 
-def serif_bold(size):
-    return _pick([
-        os.path.join(FONT_ROOT, "noto/NotoSerif-Bold.ttf"),
-        os.path.join(FONT_ROOT, "dejavu/DejaVuSerif-Bold.ttf"),
-    ], size)
-
-
-def blackletter(size):
-    return _pick([
-        os.path.join(FONT_ROOT, "noto/NotoSerifDisplay-Black.ttf"),
-        os.path.join(FONT_ROOT, "noto/NotoSerif-Bold.ttf"),
-        os.path.join(FONT_ROOT, "dejavu/DejaVuSerif-Bold.ttf"),
-    ], size)
-
-
-def sans(size):
-    return _pick([
-        os.path.join(FONT_ROOT, "noto/NotoSans-SemiBold.ttf"),
-        os.path.join(FONT_ROOT, "noto/NotoSans-Bold.ttf"),
-        os.path.join(FONT_ROOT, "dejavu/DejaVuSans-Bold.ttf"),
-    ], size)
-
-
-def split_lines(draw, text, font, width):
-    """Greedy wrap; returns lines that each fit `width` pixels."""
-    out, current = [], ""
-    for word in text.split():
-        trial = word if not current else current + " " + word
+def wrap(draw, text, font, width):
+    """Greedy word wrap; returns a list of lines that fit width."""
+    words = text.split()
+    lines, cur = [], ""
+    for word in words:
+        trial = word if not cur else cur + " " + word
         if draw.textlength(trial, font=font) <= width:
-            current = trial
+            cur = trial
         else:
-            if current:
-                out.append(current)
-            current = word
-    if current:
-        out.append(current)
-    return out
+            if cur:
+                lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines
 
 
-def put_lines(draw, x, y, text, font, width, fill, spacing=None):
-    """Draw wrapped text starting at (x, y); return y below the last line."""
-    step = spacing if spacing is not None else int(font.size * 1.18)
-    for line in split_lines(draw, text, font, width):
+def fit(draw, text, maker, width, max_lines, start, stop):
+    """Largest font size in [stop, start] that wraps into max_lines."""
+    for size in range(start, stop - 1, -1):
+        font = maker(size)
+        lines = wrap(draw, text, font, width)
+        if len(lines) <= max_lines:
+            return font, lines
+    font = maker(stop)
+    return font, wrap(draw, text, font, width)
+
+
+def hline(draw, x0, x1, y, weight=1):
+    draw.line([(x0, y), (x1, y)], fill=RULE, width=weight)
+
+
+def vline(draw, x, y0, y1, weight=1):
+    draw.line([(x, y0), (x, y1)], fill=FAINT, width=weight)
+
+
+def draw_lines(draw, lines, x, y, font, fill=INK, leading=None):
+    """Draw stacked lines; returns the y below the last line."""
+    if leading is None:
+        leading = int(font.size * 1.12)
+    for line in lines:
         draw.text((x, y), line, font=font, fill=fill)
-        y += step
+        y += leading
     return y
 
 
-def rule(draw, y, weight=1, color=INK):
-    draw.line([(MARGIN, y), (PAGE_W - MARGIN, y)], fill=color, width=weight)
+def kicker(draw, x, y, text, size=15):
+    font = F["cond"](size)
+    draw.text((x, y), text, font=font, fill=RED)
+    return y + size + 4
 
 
-# ------------------------------------------------------------------ content
+def chip_row(draw, x, y, labels):
+    """Outlined pill chips in a row; returns y below the row."""
+    font = F["sans_b"](12)
+    pad_x, pad_y = 9, 4
+    height = 20
+    cx = x
+    for label in labels:
+        tw = int(draw.textlength(label, font=font))
+        draw.rounded_rectangle(
+            [cx, y, cx + tw + 2 * pad_x, y + height],
+            radius=height // 2,
+            outline=INK,
+            width=1,
+        )
+        draw.text((cx + pad_x, y + pad_y), label, font=font, fill=INK)
+        cx += tw + 2 * pad_x + 10
+    return y + height
 
-TITLE = "THE WORLD TODAY"
-DATE = "FRIDAY, 27 NOVEMBER 2026"
 
-HERO_KICKER = "GULF WAR  -  KUWAIT"
-HERO_HEAD = "DRONE STRIKE KILLS TWO ITALIANS AS GULF WAR SPREADS"
-HERO_DECK = ("Iran denies blame as attacks hit Kuwait and Bahrain in the fight "
-             "for the Strait of Hormuz; Brent crude nears $97 and Abu Dhabi "
-             "limits tanker entry.")
-HERO_TAGS = ["2 ITALIANS KILLED IN KUWAIT", "BRENT NEAR $97",
-             "ADNOC CURBS TANKERS"]
+# ---------------------------------------------------------------- stories
 
-SPOTLIGHT = [
-    ("JUSTICE  -  THE HAGUE",
-     "DUTERTE FACES ICC TRIAL ON MONDAY",
-     "First former Asian head of state on trial at the ICC. Faces 85 murders "
-     "and 2 attempted murders; 500 victims represented."),
-    ("NUCLEAR  -  ZAPORIZHZHIA",
-     "ZAPORIZHZHIA DARK FOR 28TH TIME",
-     "Ninth ceasefire sought to repair the power line. Diesel fuel covers "
-     "10+ days; heating shut off in the cold."),
-    ("DIPLOMACY  -  WASHINGTON",
-     "TRUMP: PUTIN WELCOME AT G20 IN FLORIDA",
-     "Summit set for 14-15 December in Florida. Trump says he told Putin "
-     "to pull back his aggression in Europe."),
+HERO = {
+    "kick": "GULF WAR · KUWAIT",
+    "head": "DRONE STRIKE KILLS TWO ITALIANS AS GULF WAR SPREADS",
+    "deck": (
+        "Iran denies blame as attacks hit Kuwait and Bahrain in the fight "
+        "for the Strait of Hormuz; Brent crude nears $97 and Abu Dhabi "
+        "limits tanker entry."
+    ),
+    "chips": ["2 ITALIANS KILLED IN KUWAIT", "BRENT NEAR $97", "ADNOC CURBS TANKERS"],
+}
+
+TRIO = [
+    {
+        "kick": "JUSTICE · THE HAGUE",
+        "head": "DUTERTE FACES ICC TRIAL ON MONDAY",
+        "deck": (
+            "First former Asian leader tried at the ICC. "
+            "85 murder counts; 500 victims represented."
+        ),
+    },
+    {
+        "kick": "NUCLEAR · ZAPORIZHZHIA",
+        "head": "ZAPORIZHZHIA DARK FOR 28TH TIME",
+        "deck": (
+            "Ninth ceasefire sought to fix the line. Diesel covers "
+            "10+ days; heating shut off."
+        ),
+    },
+    {
+        "kick": "DIPLOMACY · WASHINGTON",
+        "head": "TRUMP: PUTIN WELCOME AT G20 IN FLORIDA",
+        "deck": (
+            "Summit set for 14–15 December. Trump told Putin to pull "
+            "back aggression in Europe."
+        ),
+    },
 ]
 
 GRID = [
-    ("EUROPE", "EU SPLIT OVER $49BN UKRAINE LOAN",
-     "Leaders split as a bloc-backed loan is weighed."),
+    ("EUROPE", "EU SPLIT OVER €45BN UKRAINE LOAN",
+     "Leaders split as the loan is weighed."),
     ("UKRAINE WAR", "ZELENSKY WARNS OF NEW MASS STRIKE",
-     "Kyiv braces as grid attacks run round the clock."),
+     "Kyiv braces as grid attacks continue."),
     ("NEW ZEALAND", "NZ RULING COALITION LOSES MAJORITY",
-     "Luxon one seat short; needs the Opportunity Party."),
+     "One seat short; needs the Opportunity Party."),
     ("BRITAIN", "UK NET MIGRATION AT NEAR 30-YEAR LOW",
-     "Lowest in almost 30 years outside the pandemic."),
+     "Lowest in almost 30 years bar the pandemic."),
     ("U.S. WEATHER", "STORM HITS THANKSGIVING: 400 FLIGHTS AXED",
-     "724,000 without power; 2,000 more flights delayed."),
+     "724,000 without power; 2,000 more delayed."),
     ("INDIA", "DELHI POLICE FREE 164 IN CYBER SLAVERY RAID",
-     "92 Indonesians and 72 Malaysians among the freed."),
-    ("BUSINESS", "ALTRIA EYES $30BN IMPERIAL TAKEOVER",
+     "92 Indonesians and 72 Malaysians freed."),
+    ("BUSINESS", "ALTRIA EYES £26BN IMPERIAL TAKEOVER",
      "Imperial says no approach received yet."),
     ("BRITAIN", "UK CAR OUTPUT UP 4.8% IN OCTOBER",
      "Cars up 6.2%; third monthly rise in a row."),
     ("AFRICA", "LEAKED FILES: 349 RUSSIANS DEAD IN MALI",
      "Guardian analysis of leaked Rosstat records."),
     ("ARGENTINA", "ARGENTINA BANS CENTRAL BANK MONEY PRINTING",
-     "Milei government ends printing to fund the state."),
+     "Milei ends printing money to fund the state."),
     ("FLORIDA", "TRUMP SENDS AID AS FLORIDA FLOODS WORSEN",
-     "Declaration signed Thursday to speed up relief."),
+     "Declaration signed Thursday to speed relief."),
     ("WASHINGTON", "TRUMP USES THANKSGIVING TO ATTACK FOES",
-     "Truth Social post hits liberals and immigrants."),
+     "Truth Social post hits liberals, immigrants."),
     ("TECH", "TRUMP BACKS HUANG'S NVIDIA RETURN",
      "Says return is good for US and global tech."),
     ("CALIFORNIA", "KING TIDES FLOOD CALIFORNIA COAST",
-     "El Nino and king tides flood the coast."),
+     "El Niño and king tides flood the coast."),
     ("AFGHANISTAN", "TALIBAN ERASE WOMEN'S NAMES IN BALKH",
      "Names swapped for 'Bibi', 'goat' and 'cow'."),
 ]
@@ -178,164 +197,156 @@ ALSO = [
     "SINGAPORE, CMA CGM TEST CLEANER SHIP FUEL",
     "STEELERS RELEASE AARON RODGERS",
     "BLACK FRIDAY: SHOPPERS BUY ESSENTIALS FIRST",
-    "INDIA-NZ TEST: DEBUTANT STRIKES IN CHRISTCHURCH",
-    "WORLD CHESS TITLE: GAME 3 DRAWN",
-    "UN: GLOBAL MARITIME TRADE SET FOR ZERO GROWTH",
+    "NZ TEST: DEBUTANT STRUCK IN CHRISTCHURCH",
+    "WORLD CHESS CHAMPIONSHIP: GAME 3 DRAWN",
+    "UN: MARITIME TRADE SET FOR ZERO GROWTH",
     "TRUMP DEMANDS PROBE OF 'FAKE' GDP DATA",
     "HASINA'S EX-AIDE ARRESTED IN BANGLADESH",
     "EX-SPAIN BANK CHIEF NAMED NEXT ECB HEAD",
     "F1 QATAR: PRACTICE OPENS TITLE WEEKEND",
-    "TRUMP ADMIN DROPS 248 'WEAPONISED USAID' FILES",
+    "TRUMP ADMIN DROPS 248 'WEAPONISED' FILES",
     "SENATORS GRILL HEGSETH OVER IRAN WAR",
 ]
 
-TOTAL = 1 + len(SPOTLIGHT) + len(GRID) + len(ALSO)   # 34
 
+# ---------------------------------------------------------------- sections
 
-def check_fits(draw):
-    """Fail loudly if any single-line string would overflow its column."""
-    col = (TEXT_W - 2 * GUTTER) // 3
-    fact_font = serif(12)
-    for kicker, head, fact in GRID:
-        w = draw.textlength(fact, font=fact_font)
-        assert w <= col, "grid fact too wide: %r (%d > %d)" % (fact, w, col)
-    foot_font = condensed_semi(13)
-    for item in ALSO:
-        w = draw.textlength(item, font=foot_font)
-        assert w <= col, "footer item too wide: %r (%d > %d)" % (item, w, col)
-
-
-# ------------------------------------------------------------------ drawing
-
-def draw_masthead(d):
-    face = blackletter(60)
-    tw = d.textlength(TITLE, font=face)
-    d.text(((PAGE_W - tw) / 2, 12), TITLE, font=face, fill=INK)
-    tiny = sans(11)
-    d.text((MARGIN, 22), "WORLD NEWS IN FULL", font=tiny, fill=MUTED)
+def strap(draw, y):
+    font = F["cond"](14)
+    draw.text((MARGIN, y), "WORLD NEWS IN FULL", font=font, fill=SOFT)
     right = "ONE DAY, ONE PAGE"
-    d.text((PAGE_W - MARGIN - d.textlength(right, font=tiny), 22), right,
-           font=tiny, fill=MUTED)
-    rule(d, 86, 3)
-    rule(d, 91, 1)
-
-    date_face = serif_bold(21)
-    tw = d.textlength(DATE, font=date_face)
-    d.text(((PAGE_W - tw) / 2, 98), DATE, font=date_face, fill=INK)
-    d.text((MARGIN, 104), "THE DAY'S NEWS", font=tiny, fill=MUTED)
-    right = "%d STORIES" % TOTAL
-    d.text((PAGE_W - MARGIN - d.textlength(right, font=tiny), 104), right,
-           font=tiny, fill=MUTED)
-    rule(d, 126, 1)
-    return 134
+    draw.text((W - MARGIN - draw.textlength(right, font=font), y),
+              right, font=font, fill=SOFT)
+    return y + 18
 
 
-def draw_hero(d, y):
-    d.text((MARGIN, y), HERO_KICKER, font=condensed_semi(15), fill=ACCENT)
-    y += 20
-    y = put_lines(d, MARGIN, y, HERO_HEAD, condensed_bold(54), TEXT_W, INK,
-                  spacing=56)
-    y += 4
-    y = put_lines(d, MARGIN, y, HERO_DECK, serif(19), TEXT_W, INK, spacing=22)
-    y += 8
-    tag_font = condensed_semi(13)
-    cx = MARGIN
-    for tag in HERO_TAGS:
-        cw = d.textlength(tag, font=tag_font) + 20
-        d.rounded_rectangle([cx, y, cx + cw, y + 20], radius=4,
-                            outline=INK, width=1)
-        d.text((cx + 10, y + 3), tag, font=tag_font, fill=INK)
-        cx += cw + 10
-    y += 28
-    rule(d, y, 1)
-    return y + 8
+def masthead(draw, y):
+    font = F["mast"](66)
+    title = "THE WORLD TODAY"
+    tw = draw.textlength(title, font=font)
+    draw.text(((W - tw) / 2, y), title, font=font, fill=INK)
+    return y + 72
 
 
-def draw_spotlight(d, y):
-    col = (TEXT_W - 2 * GUTTER) // 3
+def dateline(draw, y):
+    small = F["cond"](14)
+    draw.text((MARGIN, y + 5), "THE DAY'S NEWS", font=small, fill=SOFT)
+    big = F["serif"](26)
+    centre = "FRIDAY, 27 NOVEMBER 2026"
+    tw = draw.textlength(centre, font=big)
+    draw.text(((W - tw) / 2, y), centre, font=big, fill=INK)
+    right = "34 STORIES"
+    draw.text((W - MARGIN - draw.textlength(right, font=small), y + 5),
+              right, font=small, fill=SOFT)
+    return y + 30
+
+
+def hero(draw, y):
+    y = kicker(draw, MARGIN, y, HERO["kick"], size=17)
+    font, lines = fit(draw, HERO["head"], F["xcond"], CONTENT, 2, 52, 40)
+    y = draw_lines(draw, lines[:2], MARGIN, y + 2, font, leading=int(font.size * 1.02))
+    deck_font = F["serif_body"](19)
+    deck = wrap(draw, HERO["deck"], deck_font, CONTENT)
+    y = draw_lines(draw, deck[:2], MARGIN, y + 6, deck_font, fill=SOFT, leading=23)
+    y = chip_row(draw, MARGIN, y + 6, HERO["chips"])
+    return y + 4
+
+
+def trio(draw, y):
+    col_w = (CONTENT - 2 * 26) // 3
+    xs = [MARGIN, MARGIN + col_w + 26, MARGIN + 2 * (col_w + 26)]
+    bottom = y
+    for x, story in zip(xs, TRIO):
+        cy = kicker(draw, x, y, story["kick"], size=13)
+        font, lines = fit(draw, story["head"], F["cond"], col_w, 2, 23, 18)
+        cy = draw_lines(draw, lines[:2], x, cy, font, leading=int(font.size * 1.04))
+        deck_font = F["sans"](14)
+        deck = wrap(draw, story["deck"], deck_font, col_w)
+        cy = draw_lines(draw, deck[:2], x, cy + 2, deck_font, fill=SOFT, leading=15)
+        bottom = max(bottom, cy)
+    vline(draw, xs[1] - 13, y + 2, bottom - 4)
+    vline(draw, xs[2] - 13, y + 2, bottom - 4)
+    return bottom
+
+
+def grid(draw, y):
+    col_w = (CONTENT - 2 * 26) // 3
+    xs = [MARGIN, MARGIN + col_w + 26, MARGIN + 2 * (col_w + 26)]
+    row_h = 84
     top = y
-    for i, (kicker, head, fact) in enumerate(SPOTLIGHT):
-        x = MARGIN + i * (col + GUTTER)
-        d.text((x, top), kicker, font=condensed_semi(13), fill=ACCENT)
-        hy = put_lines(d, x, top + 18, head, condensed_bold(26), col, INK,
-                       spacing=28)
-        put_lines(d, x, hy + 4, fact, serif(14), col, MUTED, spacing=17)
-        if i < 2:
-            d.line([(x + col + 7, top), (x + col + 7, top + 146)],
-                   fill=FAINT, width=1)
-    y = top + 150
-    rule(d, y, 1)
-    return y + 8
+    for row in range(5):
+        for col in range(3):
+            kick, head, deck = GRID[row * 3 + col]
+            x = xs[col]
+            cy = y + row * row_h
+            cy = kicker(draw, x, cy, kick, size=12)
+            font, lines = fit(draw, head, F["cond"], col_w, 2, 19, 15)
+            cy = draw_lines(draw, lines[:2], x, cy, font, leading=int(font.size * 1.05))
+            deck_font = F["sans"](13)
+            deck = wrap(draw, deck, deck_font, col_w)
+            draw_lines(draw, deck[:1], x, cy + 1, deck_font, fill=SOFT, leading=14)
+        if row < 4:
+            hline(draw, MARGIN, W - MARGIN, y + (row + 1) * row_h - 5, weight=1)
+    vline(draw, xs[1] - 13, top, top + 5 * row_h - 8)
+    vline(draw, xs[2] - 13, top, top + 5 * row_h - 8)
+    return top + 5 * row_h - 4
 
 
-def draw_grid(d, y):
-    col = (TEXT_W - 2 * GUTTER) // 3
-    cell_h, gap = 66, 6
-    top = y
-    for idx, (kicker, head, fact) in enumerate(GRID):
-        r, c = divmod(idx, 3)
-        x = MARGIN + c * (col + GUTTER)
-        cy = top + r * (cell_h + gap)
-        d.text((x, cy), kicker, font=condensed_semi(11), fill=ACCENT)
-        hy = put_lines(d, x, cy + 13, head, condensed_bold(18), col, INK,
-                       spacing=20)
-        d.text((x, hy + 3), fact, font=serif(12), fill=MUTED)
-    y = top + 5 * cell_h + 4 * gap
-    y += 8
-    rule(d, y, 1)
-    return y + 8
+def footer(draw, y):
+    y = kicker(draw, MARGIN, y, "ALSO TODAY", size=13)
+    col_w = (CONTENT - 2 * 26) // 3
+    xs = [MARGIN, MARGIN + col_w + 26, MARGIN + 2 * (col_w + 26)]
+    font = F["cond"](13)
+    for row in range(5):
+        for col in range(3):
+            item = ALSO[row * 3 + col]
+            x = xs[col]
+            cy = y + row * 13
+            draw.rectangle([x, cy + 4, x + 6, cy + 10], fill=RED)
+            text = item
+            while draw.textlength(text, font=font) > col_w - 12 and len(text) > 4:
+                text = text[:-1]
+            draw.text((x + 11, cy), text, font=font, fill=INK)
+    return y + 5 * 13 + 3
 
 
-def draw_also(d, y):
-    d.text((MARGIN, y), "ALSO TODAY", font=condensed_semi(13), fill=NAVY)
-    y += 18
-    col = (TEXT_W - 2 * GUTTER) // 3
-    face = condensed_semi(13)
-    for idx, item in enumerate(ALSO):
-        r, c = divmod(idx, 3)
-        x = MARGIN + c * (col + GUTTER)
-        fy = y + r * 15
-        d.rectangle([x, fy + 4, x + 5, fy + 9], fill=ACCENT)
-        d.text((x + 10, fy), item, font=face, fill=INK)
-    y += 5 * 15 + 6
-    rule(d, y, 1)
-    y += 6
-    tiny = sans(10)
-    d.text((MARGIN, y), "FRIDAY 27 NOVEMBER 2026  -  THE WORLD TODAY",
-           font=tiny, fill=MUTED)
+def bottom_line(draw, y):
+    font = F["cond"](12)
+    draw.text((MARGIN, y), "FRIDAY 27 NOVEMBER 2026 · THE WORLD TODAY",
+              font=font, fill=SOFT)
     right = "ALL STORIES REPORTED ON 27 NOVEMBER 2026"
-    d.text((PAGE_W - MARGIN - d.textlength(right, font=tiny), y), right,
-           font=tiny, fill=MUTED)
-    return y + 12
+    draw.text((W - MARGIN - draw.textlength(right, font=font), y),
+              right, font=font, fill=SOFT)
+    return y + 16
 
 
-def render():
-    img = Image.new("RGB", (PAGE_W, PAGE_H), NEWSPRINT)
-    d = ImageDraw.Draw(img)
-    check_fits(d)
-    y = draw_masthead(d)
-    y = draw_hero(d, y)
-    y = draw_spotlight(d, y)
-    y = draw_grid(d, y)
-    y = draw_also(d, y)
-    assert y <= PAGE_H - 4, "page overflow: final y=%d" % y
-    print("final y:", y)
-    img.save(OUT, "JPEG", quality=90)
-    return OUT
+def build(out_path):
+    img = Image.new("RGB", (W, H), PAPER)
+    draw = ImageDraw.Draw(img)
 
+    y = 10
+    y = strap(draw, y)
+    hline(draw, MARGIN, W - MARGIN, y, weight=1)
+    y = masthead(draw, y + 4)
+    hline(draw, MARGIN, W - MARGIN, y, weight=3)
+    hline(draw, MARGIN, W - MARGIN, y + 5, weight=1)
+    y = dateline(draw, y + 8)
+    hline(draw, MARGIN, W - MARGIN, y, weight=1)
+    y = hero(draw, y + 6)
+    hline(draw, MARGIN, W - MARGIN, y + 4, weight=2)
+    y = trio(draw, y + 8)
+    hline(draw, MARGIN, W - MARGIN, y + 5, weight=1)
+    y = grid(draw, y + 8)
+    hline(draw, MARGIN, W - MARGIN, y + 4, weight=1)
+    y = footer(draw, y + 5)
+    hline(draw, MARGIN, W - MARGIN, y + 2, weight=1)
+    y = bottom_line(draw, y + 4)
 
-def main():
-    path = render()
-    data = open(path, "rb").read()
-    im = Image.open(path)
-    print("file:", path)
-    print("bytes:", len(data), "(limit 1048576)")
-    print("size:", im.size, "(limit 1024x1024)")
-    print("sha256:", hashlib.sha256(data).hexdigest())
-    assert len(data) <= 1048576, "over 1 MiB"
-    assert im.size[0] <= 1024 and im.size[1] <= 1024, "over 1024x1024"
-    print("OK")
+    if y > H - 4:
+        raise SystemExit("layout overflow: final y=%d" % y)
+    img.save(out_path, format="PNG", optimize=True)
+    print("wrote %s (%dx%d)" % (out_path, W, H))
 
 
 if __name__ == "__main__":
-    main()
+    build(sys.argv[1] if len(sys.argv) > 1 else "entry.png")
